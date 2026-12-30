@@ -441,6 +441,31 @@ onPosix("a timed-out call is cancelled alone; the server lives on", async () => 
   }
 })
 
+onPosix("a rearmed call starts its wait over, so a resumed prompt gets a full timeout", async () => {
+  const conn = new _internal.AcpConnection({ command: wrapper, args: [], cwd: home })
+  conn.start()
+  try {
+    await conn.initialize()
+    const session = await conn.newSession(home, [], 5_000)
+    const hang = conn.call("session/prompt", { sessionId: session.sessionId, prompt: [{ type: "text", text: "HANG" }] }, 400, false)
+    let failedAt = 0
+    hang.promise.catch(() => { failedAt = Date.now() })
+    // rearmed at 250ms, the 400ms wait must not run out at 400ms
+    await new Promise((r) => setTimeout(r, 250))
+    const rearmedAt = Date.now()
+    hang.rearm()
+    await new Promise((r) => setTimeout(r, 250))
+    expect(failedAt).toBe(0)
+    await expect(hang.promise).rejects.toThrow(/didn't answer session\/prompt/)
+    expect(failedAt - rearmedAt).toBeGreaterThanOrEqual(390)
+    // nothing is left to rearm once the call is over
+    hang.rearm()
+    expect(conn.pending.size).toBe(0)
+  } finally {
+    conn.kill()
+  }
+})
+
 test("the plugin itself never calls a Google account API", () => {
   // every request that carries an account belongs to the official server;
   // the only Google host the plugin names is the runtime's download
