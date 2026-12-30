@@ -546,15 +546,18 @@ class AcpConnection {
   call(method, params, timeoutMs = OP_TIMEOUT, killOnTimeout = true) {
     if (!this.#child) throw new Error("the Antigravity ACP server was never started")
     const id = this.nextId++
-    let timer
+    let arm
     const promise = new Promise((resolve, reject) => {
-      timer = setTimeout(() => {
-        this.pending.delete(id)
-        if (killOnTimeout) this.kill()
-        reject(new Error(`the Antigravity ACP server didn't answer ${method} within ${Math.round(timeoutMs / 1000)}s`))
-      }, timeoutMs)
-      timer.unref?.()
-      this.pending.set(id, { resolve, reject, timer })
+      arm = () => {
+        const timer = setTimeout(() => {
+          this.pending.delete(id)
+          if (killOnTimeout) this.kill()
+          reject(new Error(`the Antigravity ACP server didn't answer ${method} within ${Math.round(timeoutMs / 1000)}s`))
+        }, timeoutMs)
+        timer.unref?.()
+        return timer
+      }
+      this.pending.set(id, { resolve, reject, timer: arm() })
     })
     try { this.#write({ jsonrpc: "2.0", id, method, params }) } catch (e) {
       const p = this.pending.get(id)
@@ -566,6 +569,12 @@ class AcpConnection {
       abandon: () => {
         const p = this.pending.get(id)
         if (p) { clearTimeout(p.timer); this.pending.delete(id); p.resolve(null) }
+      },
+      // rearm starts the wait over, for a call that is one of several legs:
+      // a prompt parked on a client tool is a new wait each time it resumes
+      rearm: () => {
+        const p = this.pending.get(id)
+        if (p) { clearTimeout(p.timer); p.timer = arm() }
       },
     }
   }
@@ -2492,6 +2501,8 @@ async function handleChat(getAuth, input, init, retried = false) {
 
     if (aborted) throw signal.reason
     if (idle?.parked) {
+      // the prompt's timeout is for one reply, not for the whole tool loop
+      promptState.prompt.rearm()
       promptState.segments = (promptState.segments || 1) + 1
       const pending = promptState.results
       promptState.results = new Map()
@@ -2536,7 +2547,12 @@ async function handleChat(getAuth, input, init, retried = false) {
       if (outcome === "turn") {
         parked = Boolean(client && !aborted && !signal?.aborted && !promptState.settled &&
           turn.stop === "tool_calls" && promptState.results.size)
-        if (parked) bridge.onCall = null
+        if (parked) {
+          bridge.onCall = null
+          // the client's tool run is not the server's silence: the wait starts
+          // over here and again on resume (PARKED_SESSION_TIMEOUT bounds it)
+          promptState.prompt.rearm()
+        }
         if (!aborted && !signal?.aborted && turn.stop === "tool_calls") {
           const stepQuota = await resolveStepUsage(promptState, {
             final: false,
