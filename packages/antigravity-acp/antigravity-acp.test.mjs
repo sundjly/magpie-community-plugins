@@ -441,6 +441,16 @@ onPosix("a timed-out call is cancelled alone; the server lives on", async () => 
   }
 })
 
+test("the plugin itself never calls a Google account API", () => {
+  // every request that carries an account belongs to the official server;
+  // the only Google host the plugin names is the runtime's download
+  const source = fs.readFileSync(new URL("./index.mjs", import.meta.url), "utf8")
+  const manifest = fs.readFileSync(new URL("./runtime-manifest.json", import.meta.url), "utf8")
+  const hosts = new Set([...`${source}\n${manifest}`.matchAll(/https?:\/\/([a-z0-9.-]+)/gi)].map((m) => m[1].toLowerCase()))
+  for (const host of hosts) expect(["dl.google.com", "antigravity-acp.invalid", "127.0.0.1", "localhost"]).toContain(host)
+  expect(source).not.toMatch(/refresh_token|client_secret|access_token/)
+})
+
 onPosix("usage reads the account quota before any model request", async () => {
   const u = await plugin.auth.usage(async () => ({ type: "oauth", refresh: "x" }))
   expect(u.plan).toBe("ultra")

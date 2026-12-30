@@ -9,6 +9,8 @@
 // can be made signed-out, but only a real credential gets a prompt through.
 // Existing sign-ins keep the default profile. Additional Google accounts
 // each use a private profile owned by the official ACP runtime.
+// Every request to Google that carries an account is the server's own: the
+// plugin never reads a token's secrets or calls a Google API with them.
 //
 // Start with the client transcript and keep the ACP session for a verified
 // continuation. Client tools are served over a loopback MCP bridge.
@@ -673,46 +675,6 @@ function localAuth(profile) {
   return { kind, email }
 }
 
-const profileUsers = new Map()
-
-// File-backed accounts already grant email access. Use Google's public
-// UserInfo endpoint and keep only the email; ACP still owns model auth.
-async function profileUser(profile) {
-  const local = localAuth(profile).email
-  if (local || !profile || !hasProfileToken(profile)) return local
-  const now = Date.now()
-  const cached = profileUsers.get(profile)
-  if (cached && now < cached.until) return cached.request
-  const request = (async () => {
-    const credential = readJSON(path.join(authDir(profile), "acp_token.json"))
-    if (!credential?.scopes?.includes("https://www.googleapis.com/auth/userinfo.email")) return ""
-    const parameters = new URLSearchParams({ grant_type: "refresh_token" })
-    for (const field of ["client_id", "client_secret", "refresh_token"]) {
-      if (typeof credential[field] !== "string" || !credential[field]) return ""
-      parameters.set(field, credential[field])
-    }
-    try {
-      const options = { redirect: "error", signal: AbortSignal.timeout(6000) }
-      const token = await fetch("https://oauth2.googleapis.com/token", { ...options, method: "POST", body: parameters })
-      if (!token.ok) return ""
-      const { access_token: access } = await token.json()
-      if (typeof access !== "string" || !access) return ""
-      const user = await fetch("https://openidconnect.googleapis.com/v1/userinfo", {
-        ...options, headers: { Authorization: `Bearer ${access}` },
-      })
-      if (!user.ok) return ""
-      const info = await user.json()
-      return info.email_verified === true && typeof info.email === "string" ? info.email : ""
-    } catch {
-      return ""
-    }
-  })()
-  const entry = { until: now + 60 * 60_000, request }
-  profileUsers.set(profile, entry)
-  request.then((email) => { if (!email) entry.until = now + QUOTA_TTL })
-  return request
-}
-
 // configureDefaultAuth writes the settings the server reads before its first
 // sign-in, as the reference provider does; a token already there wins.
 function configureDefaultAuth(profile) {
@@ -1085,12 +1047,7 @@ async function done(conn, cwd, profile) {
   } catch (e) {
     return { type: "failed", error: isAuthError(e) ? "the sign-in didn't take: Antigravity still asks for authentication" : String(e?.message ?? e) }
   }
-  const result = saved(profile)
-  if (profile) {
-    const email = await profileUser(profile.directory)
-    if (email) result.accountId = `${email} · ${profile.id.slice(-8)}`
-  }
-  return result
+  return saved(profile)
 }
 
 // currentSignIn takes the Google sign-in the server already has (an install
@@ -1859,7 +1816,9 @@ const usageReads = new Map()
 async function accountUsage(auth) {
   const scope = accountScope(auth)
   const profile = PROFILE_ID.test(scope) ? profilePath(scope) : undefined
-  const account = profile ? profileUser(profile) : localAuth().email || (auth.type === "oauth" ? "原 Google 账号" : "")
+  // the account's name comes from what the runtime wrote locally, or not at
+  // all: the plugin never spends the account's credential on a lookup of its own
+  const user = auth.type === "api" ? "" : localAuth(profile).email
   const previous = usageReads.get(scope)
   const at = Date.now()
   let reading = previous
@@ -1873,7 +1832,7 @@ async function accountUsage(auth) {
     }
     usageReads.set(scope, reading)
   }
-  const [current, user] = await Promise.all([reading.request, account])
+  const current = await reading.request
   if (current.windows.length) return { ...current, ...(user ? { user } : {}) }
 
   const lastQuota = accountQuotas.get(scope)
@@ -2769,7 +2728,6 @@ const shutdown = () => {
   pools.clear()
   usageReads.clear()
   accountQuotas.clear()
-  profileUsers.clear()
 }
 
 export const _internal = {
