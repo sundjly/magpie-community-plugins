@@ -25,7 +25,7 @@ The plugin uses Google's official `agy_acp_server.par`. The runtime can reuse it
 - **Failure paths**: a prompt that fails before anything of the reply exists rejects as a failed request — a lost sign-in marks the account expired, a server that dies under the request is retried once on a fresh one. Once the reply has started, an error rides as its tail. A prompt that outlives its timeout is cancelled on the server, not killed with it.
 - **Models**: the server's effort-qualified ids are folded into one entry per family (`gemini-3.8-flash-low/-medium/-high` becomes `gemini-3.8-flash` with low/medium/high variants); the request's `reasoning_effort` picks the variant's exact id on the session.
 - **Tools**: the loopback MCP bridge forwards tools declared by the client. ACP's `allow_once` is selected only for a declared bridge tool in the active session. The client applies its own permissions when deciding whether to execute the tool.
-- **Account and quota**: the runtime's `/usage` command reports each account's five-hour and weekly limits. The card displays remaining capacity and reset times. When an isolated account grants email access, Google UserInfo supplies its email. The default system sign-in can be named in Magpie. Quota readings are for display.
+- **Account and quota**: the runtime's `/usage` command reports each account's five-hour and weekly limits. The card displays remaining capacity and reset times. An account is labelled with the email the runtime wrote in its own token file, when it wrote one; otherwise name it in Magpie — the plugin does not ask Google who the account is. Quota readings are for display.
 
 ## Switching accounts manually
 
@@ -39,7 +39,7 @@ Open Providers → Antigravity (ACP) → Accounts and enable only the account yo
 
 What gets accounts suspended is Google seeing the account used outside Antigravity. magpie's built-in `antigravity` provider says so itself ("use one you can afford to lose"): it connects to Google's Code Assist API with its own code, wearing a spoofed `antigravity/hub/<version>` user agent.
 
-This plugin uses Google's official server authentication. Google can still see the ACP client identity, its request contents, and its usage patterns.
+This plugin is one notch safer on that axis — every request to Google that carries an account comes from Google's own server binary, through the server's own authentication. The plugin never reads a token's secrets and never calls a Google API with them; account labels and quota are what the server writes and says. **It is not zero**: the server still sees an outside agent's system prompts and tool schemas, a scripted calling rhythm, and a client whose name is not the IDE; several accounts signed in from one machine are a pattern of their own; and Google can add server-side checks at any time. Both providers can coexist; keep the accounts separate, and use an account you can afford to lose.
 
 | | built-in `antigravity` | this plugin `antigravity-acp` |
 | --- | --- | --- |
